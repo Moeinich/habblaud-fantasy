@@ -8,6 +8,7 @@ import type { AppearanceParts } from '../../../shared/appearance';
 import type { Activity, AgentDetail, AgentInfo, FeedItem, Notice, OfficeSnapshot, OutboxMessage, PermissionDecision, PermissionRequestInfo, RoomInfo } from '../../../shared/types';
 import { DemoSimulator } from '../../../shared/demo/simulator';
 import { tr } from '../../../shared/i18n';
+import { rememberRoomSeeds } from '../../../shared/race';
 
 export type ConnectionState = 'connecting' | 'open' | 'closed' | 'mock';
 
@@ -387,6 +388,7 @@ export class OfficeStore {
     this.snapshot = snap;
     this.agentIndex = new Map(snap.agents.map((a) => [a.id, a]));
     this.roomIndex = new Map(snap.rooms.map((r) => [r.id, r]));
+    rememberRoomSeeds(snap.rooms);
     this.emit('snapshot', snap);
   }
 

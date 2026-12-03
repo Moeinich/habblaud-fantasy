@@ -32,7 +32,7 @@ import { hash32 } from '../../shared/hash';
 import { applyPermission } from '../permissions/registry';
 import type { NameStore, StoredCharacter } from './names';
 import { projectPath, roomDisplayNames, roomKey, SlotAllocator } from './rooms';
-import { raceOfRoom } from '../../shared/race';
+import { balancedRace, naturalRace, seedForRace, type Race } from '../../shared/race';
 import { tr } from '../../shared/i18n';
 
 export const OFFLINE_GRACE_MS = 20_000;
@@ -79,8 +79,17 @@ export interface OfficeDeps {
   updates?: () => UpdateStatus;
   /** Interactive terminals (PtyManager): feature state and the open ones. */
   ptys?: () => { status: PtyStatus; list: PtyInfo[] };
+  /**
+   * A main agent that has done nothing for this long (no activity, no change of status) leaves the office, with its
+   * subagents, and comes back as soon as it does something again; working on something quiet (a long command) gets
+   * three times as long, and an agent waiting for you never leaves. 0 or absent = never.
+   */
+  idleLeaveMs?: number;
   now?: () => number;
 }
+
+/** A working agent (a long, quiet command) gets this many times idleLeaveMs. */
+const IDLE_BUSY_FACTOR = 3;
 
 /** What the transcript knows about the agent (applied in one go). */
 export interface TranscriptSummary {
@@ -135,6 +144,10 @@ interface AgentRecord {
   synthWait?: { id: string; prev?: Activity };
   /** "Waiting for the shell" bubble synthesized in this episode of the 'shell' status (and the activity it covered). */
   shellWait?: { id: string; prev?: Activity };
+  /** Last change of status seen live (not at boot): counts as activity for idleLeaveMs. */
+  statusChangedAt?: number;
+  /** Idle for too long (OfficeDeps.idleLeaveMs): out of the snapshot until it does something again. */
+  away?: boolean;
 }
 
 /** What finished (for the 'ShellDone' activity and the notice). */
@@ -204,7 +217,12 @@ export class Office {
    * Real rooms, keyed by roomKey (the project's folder name). `path` and `machine` are the ones of the agent that
    * created the room: the snapshot shows the folder of the room's most recently active agent (roomView).
    */
-  private rooms = new Map<string, { path: string; createdAt: number; machine?: MachineRef }>();
+  private rooms = new Map<string, { path: string; createdAt: number; machine?: MachineRef; race: Race }>();
+  /**
+   * Camp (race) each room got, kept after the room empties: a project that comes back goes to the same camp while
+   * that doesn't unbalance the camps (its people keep names of their race).
+   */
+  private pastRaces = new Map<string, Race>();
   private slots = new SlotAllocator(SLOT_COOLDOWN_MS);
   private roomNames = new Map<string, string>();
   private feed: FeedItem[] = [];
@@ -345,7 +363,7 @@ export class Office {
     const chosen = this.roomCharacter(roomId, p.id, p.sessionId);
     // The same session resumed in another process (e.g. "Take over here") keeps its name, even with the old process
     // still leaving the office.
-    const person = chosen ?? this.deps.names.assign(p.sessionId, raceOfRoom(roomId), this.takenNames(undefined, p.sessionId));
+    const person = chosen ?? this.deps.names.assign(p.sessionId, this.roomRace(roomId), this.takenNames(undefined, p.sessionId));
     const info: AgentInfo = {
       id: p.id,
       kind: 'main',
@@ -411,6 +429,7 @@ export class Office {
     if (prev !== status) {
       info.status = status;
       info.statusSince = now;
+      if (!this.booting) rec.statusChangedAt = now;
     }
     if (reason) info.waitingFor = reason;
     else delete info.waitingFor;
@@ -608,7 +627,7 @@ export class Office {
       this.reactivateSub(p.id);
       return true;
     }
-    const person = this.deps.names.assign(p.id, raceOfRoom(parent.info.roomId), this.takenNames());
+    const person = this.deps.names.assign(p.id, this.roomRace(parent.info.roomId), this.takenNames());
     const info: AgentInfo = {
       id: p.id,
       kind: 'sub',
@@ -872,7 +891,7 @@ export class Office {
     const owner = this.deps.names.character(info.roomId)?.owner;
     if (owner === undefined || owner === info.sessionId) this.deps.names.clearCharacter(info.roomId);
     if (info.custom) {
-      const person = this.deps.names.assign(info.sessionId, raceOfRoom(info.roomId), this.takenNames(id));
+      const person = this.deps.names.assign(info.sessionId, this.roomRace(info.roomId), this.takenNames(id));
       info.name = person.name;
       info.look = person.look;
       info.seed = hash32(id);
@@ -946,6 +965,10 @@ export class Office {
         removed = true;
       }
     }
+    if (this.updateAway(now)) {
+      this.recomputeRoomNames();
+      this.markDirty();
+    }
     // party over / alarm expired: the snapshot goes out without the effect
     if (this.effects.prune(now)) this.markDirty();
     if (removed) {
@@ -975,7 +998,9 @@ export class Office {
     const now = this.now();
     this.recomputeRoomNames();
     const entries = new Map<string, { path: string; createdAt: number; machine?: MachineRef }>();
+    const inUse = this.roomsInUse();
     for (const [id, r] of this.rooms) {
+      if (!inUse.has(id)) continue;
       const view = this.roomView(id);
       entries.set(id, view.machine ? { path: view.path, createdAt: r.createdAt, machine: view.machine } : { path: view.path, createdAt: r.createdAt });
     }
@@ -988,7 +1013,7 @@ export class Office {
           name: this.roomName(id),
           path: r.path,
           slot: this.slots.slotOf(id) ?? 0,
-          seed: hash32(id),
+          seed: this.rooms.has(id) ? seedForRace(id, this.roomRace(id)) : hash32(id),
           createdAt: r.createdAt,
         };
         const machine = r.machine;
@@ -1002,7 +1027,7 @@ export class Office {
       if (effect) room.effect = { ...effect };
     }
     const perms = this.deps.permissions?.();
-    const real = [...this.agents.values()].map((r) => applyPermission(cloneAgent(r.info), perms?.get(r.info.id)));
+    const real = [...this.agents.values()].filter((r) => !r.away).map((r) => applyPermission(cloneAgent(r.info), perms?.get(r.info.id)));
     const reach = this.deps.messages?.();
     // Messages through the office: present main agents whose session has the plugin connected. In the demo the simulator
     // decides; with the feature off, nobody receives.
@@ -1014,7 +1039,8 @@ export class Office {
     });
     const trim = (a: AgentInfo): AgentInfo => (a.recent.length > SNAPSHOT_RECENT ? { ...a, recent: a.recent.slice(-SNAPSHOT_RECENT) } : a);
     const sessions = new Map<string, number>();
-    for (const a of real) if (a.kind === 'main' && a.status !== 'offline') sessions.set(a.account, (sessions.get(a.account) ?? 0) + 1);
+    // (an agent away for being idle still has its session open)
+    for (const { info: a } of this.agents.values()) if (a.kind === 'main' && a.status !== 'offline') sessions.set(a.account, (sessions.get(a.account) ?? 0) + 1);
     const ptys = this.deps.ptys?.();
     return {
       rev: this.rev,
@@ -1052,6 +1078,47 @@ export class Office {
     return used;
   }
 
+  /** Main agents idle for too long go away and come back when they do something (OfficeDeps.idleLeaveMs). */
+  private isIdle(rec: AgentRecord, now: number): boolean {
+    const limit = this.deps.idleLeaveMs ?? 0;
+    const info = rec.info;
+    if (!limit || info.kind !== 'main' || rec.removeAt !== undefined) return false;
+    if (info.status === 'waiting' || info.status === 'offline') return false;
+    const last = Math.max(info.lastEventAt, rec.statusChangedAt ?? 0);
+    const busy = info.status === 'working' || info.status === 'shell';
+    return now - last > (busy ? limit * IDLE_BUSY_FACTOR : limit);
+  }
+
+  /** Works out who is away (subagents go with their main agent); true if that changed. */
+  private updateAway(now: number): boolean {
+    let changed = false;
+    const set = (rec: AgentRecord, away: boolean) => {
+      if (!!rec.away === away) return;
+      if (away) rec.away = true;
+      else delete rec.away;
+      changed = true;
+    };
+    for (const rec of this.agents.values()) if (rec.info.kind === 'main') set(rec, this.isIdle(rec, now));
+    for (const rec of this.agents.values()) {
+      if (rec.info.kind === 'main') continue;
+      let root = rec;
+      for (let i = 0; i < 16 && root.info.parentId; i++) {
+        const up = this.agents.get(root.info.parentId);
+        if (!up) break;
+        root = up;
+      }
+      set(rec, !!root.away);
+    }
+    return changed;
+  }
+
+  /** Rooms with someone in them who isn't away (the others stay out of the snapshot). */
+  private roomsInUse(): Set<string> {
+    const out = new Set<string>();
+    for (const r of this.agents.values()) if (!r.away) out.add(r.info.roomId);
+    return out;
+  }
+
   private descendants(id: string): AgentRecord[] {
     const out: AgentRecord[] = [];
     const queue = [id];
@@ -1069,9 +1136,28 @@ export class Office {
 
   private ensureRoom(roomId: string, path: string, now: number, machine?: MachineRef): void {
     if (this.rooms.has(roomId)) return;
-    this.rooms.set(roomId, machine ? { path, createdAt: now, machine: { ...machine } } : { path, createdAt: now });
+    const race = this.pickRace(roomId);
+    this.rooms.set(roomId, machine ? { path, createdAt: now, machine: { ...machine }, race } : { path, createdAt: now, race });
     this.recomputeRoomNames();
     this.notice('room', roomId, 'info', tr('🏗️ New room: {0}', [this.roomName(roomId)]), roomId);
+  }
+
+  /** Race (camp) of a room: the one it was given on arrival; demo rooms keep their id's own race. */
+  private roomRace(roomId: string): Race {
+    return this.rooms.get(roomId)?.race ?? naturalRace(roomId);
+  }
+
+  /** Camp for a new room: the emptiest one unless its own (or the one it had before) is no fuller. */
+  private pickRace(roomId: string): Race {
+    const counts: Partial<Record<Race, number>> = {};
+    const count = (r: Race) => (counts[r] = (counts[r] ?? 0) + 1);
+    const inUse = this.roomsInUse();
+    for (const [id, r] of this.rooms) if (inUse.has(id)) count(r.race);
+    for (const r of this.demoSnap?.rooms ?? []) if (!this.rooms.has(r.id)) count(naturalRace(r.id));
+    const race = balancedRace(roomId, counts, this.pastRaces.get(roomId));
+    if (this.pastRaces.size > 2000) this.pastRaces.clear();
+    this.pastRaces.set(roomId, race);
+    return race;
   }
 
   /**

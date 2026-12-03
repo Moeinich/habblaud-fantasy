@@ -185,8 +185,22 @@ export function coveredSlots(slot: number, span = 1): number[] {
   return out;
 }
 
-/** How far each arm reaches, in columns from its start (0 = nothing built there yet). */
-export type Shape = Record<Wing, number>;
+/**
+ * How far each arm reaches, in columns from its start (0 = nothing built there yet), and, per zone, whether its outer
+ * row has rooms on the far side of its corridor (away from the hub; absent = assume so). Without them, the zone and
+ * its ring end at that corridor instead of wrapping an empty band of plots beyond it.
+ */
+export type Shape = Record<Wing, number> & { far?: Partial<Record<Race, boolean>> };
+
+/** The far side of an outer row's corridor (away from the hub's row). */
+export function farSide(strip: Strip): Side {
+  return strip === 'north' ? 'north' : 'south';
+}
+
+/** Whether a zone's outer row has rooms beyond its corridor (Shape.far; absent = yes). */
+export function hasFar(s: Shape, race: Race): boolean {
+  return s.far?.[race] !== false;
+}
 
 export function emptyShape(): Shape {
   return { nw: 0, ne: 0, mw: 0, me: 0, sw: 0, se: 0, bw: 0, be: 0, nwr: 0, ner: 0, bwr: 0, ber: 0 };
@@ -199,17 +213,20 @@ export function armIndex(w: Wing, col: number): number {
 
 /** Shape of the building for a set of covered cells. */
 export function shapeOf(slots: Iterable<number>): Shape {
-  const s = emptyShape();
+  const s: Shape = { ...emptyShape(), far: { elf: false, orc: false, undead: false, human: false } };
   for (const slot of slots) {
     const w = slotWing(slot);
     const k = armIndex(w, slotColumn(slot));
     if (k >= 0) s[w] = Math.min(armLimit(w), Math.max(s[w], k + 1));
+    const a = ARMS[w];
+    if (a.outer && slotSide(slot) === farSide(a.strip)) s.far![a.race] = true;
   }
   return s;
 }
 
 export function shapeKey(s: Shape): string {
-  return WINGS.map((w) => s[w]).join('|');
+  const far = s.far ? `|${(['elf', 'orc', 'undead', 'human'] as const).map((r) => (hasFar(s, r) ? 1 : 0)).join('')}` : '';
+  return WINGS.map((w) => s[w]).join('|') + far;
 }
 
 /**
@@ -335,13 +352,17 @@ export function zoneParts(s: Shape, race: Race): ZoneParts {
   // with both arms, the outer row reaches out at least to where the side arm starts, so the two meet in a corner
   if (outerCols && sideCols) outerCols = west ? [Math.min(outerCols[0], sideCols[1] - 1), outerCols[1]] : [outerCols[0], Math.max(outerCols[1], sideCols[0] + 1)];
   const rect = (c: [number, number], y: number, h: number): TileRect => ({ x: colX(c[0]), y, w: colX(c[1]) - colX(c[0]), h });
-  const outer = outerCols ? rect(outerCols, rowY, BUILDING_H) : null;
+  // the outer row: both sides of its corridor, or just the near side and the corridor when nothing stands beyond it
+  const far = hasFar(s, race);
+  const outerY = top && !far ? rowY + ROOM_H : rowY;
+  const outerH = far ? BUILDING_H : ROOM_H + CORRIDOR_H;
+  const outer = outerCols ? rect(outerCols, outerY, outerH) : null;
   const side = sideCols ? rect(sideCols, sideY, ROOM_H) : null;
   let joint: TileRect | null = null;
   if (outerCols && sideCols) {
     const j: [number, number] = [Math.max(outerCols[0], sideCols[0]), Math.min(outerCols[1], sideCols[1])];
-    const y0 = top ? rowY : sideY;
-    const y1 = top ? sideY + ROOM_H : rowY + BUILDING_H;
+    const y0 = top ? outerY : sideY;
+    const y1 = top ? sideY + ROOM_H : outerY + outerH;
     if (j[1] > j[0]) joint = rect(j, y0, y1 - y0);
   }
   return { outer, side, joint };

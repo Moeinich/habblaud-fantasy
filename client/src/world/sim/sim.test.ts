@@ -489,7 +489,7 @@ describe('rooms grow and gather in departments', () => {
     expect(slotWing(sim.rooms.get('/orc')!.slot)).toBe('me');
     expect(slotWing(sim.rooms.get('/elf')!.slot)).toBe('mw');
     expect(slotWing(sim.rooms.get('/und')!.slot)).toBe('sw');
-    expect(sim.building.shape).toEqual({ ...emptyShape(), mw: 1, me: 1, sw: 1, se: 1 });
+    expect(sim.building.shape).toMatchObject({ ...emptyShape(), mw: 1, me: 1, sw: 1, se: 1 });
     // everyone walks from the elevators to their own desk, across the walkways
     run(sim, clock, 90, () => [...sim.chars.values()].every((c) => c.atSpot && c.atSpot === c.homeSpot));
     for (const id of ['ana', 'bia', 'caio', 'edu']) {
@@ -512,7 +512,7 @@ describe('rooms without gaps', () => {
     const clock = { now: T0 };
     sim.applySnapshot(snap([room('/c', 8), room('/a', 0), room('/b', 3)], [agent('ana', '/a', 'working'), agent('bia', '/b', 'working'), agent('caio', '/c', 'working')]), clock.now);
     expect(['/a', '/b', '/c'].map((id) => sim.rooms.get(id)!.slot)).toEqual([at(3, 0), at(3, 1), at(3, 2)]);
-    expect(sim.building.shape).toEqual(orcPlan(3).shape);
+    expect(sim.building.shape).toMatchObject(orcPlan(3).shape);
   });
 
   it('terminal closed: the farthest room moves into the free slot, people walk over and the building shrinks', () => {
@@ -526,7 +526,7 @@ describe('rooms without gaps', () => {
     const caio = sim.chars.get('caio')!;
     const homeBefore = caio.homeSpot;
     expect(c.slot).toBe(at(3, 2));
-    expect(sim.building.shape).toEqual(orcPlan(3).shape);
+    expect(sim.building.shape).toMatchObject(orcPlan(3).shape);
 
     // the session of room /b closes: bia leaves and the room is dismantled
     sim.applySnapshot(snap([room('/a', 0), room('/c', 2)], [agents[0], agent('bia', '/b', 'offline'), agents[2], agents[3]], 2), clock.now);
@@ -560,7 +560,7 @@ describe('rooms without gaps', () => {
     // the old address emptied, went dark and was dismantled; the building is back to one column of rooms
     expect(sim.rooms.has(ghost!.id)).toBe(false);
     run(sim, clock, 10, () => JSON.stringify(sim.building.shape) === JSON.stringify(orcPlan(2).shape));
-    expect(sim.building.shape).toEqual(orcPlan(2).shape);
+    expect(sim.building.shape).toMatchObject(orcPlan(2).shape);
     // davi (idle, maybe strolling) also has his place in the new room
     expect(c.layout.spots.some((p) => p.id === sim.chars.get('davi')!.homeSpot)).toBe(true);
   });
@@ -581,7 +581,7 @@ describe('rooms without gaps', () => {
     expect(moved).toBe(false);
     expect(sim.rooms.has('/c')).toBe(false);
     run(sim, clock, 60, () => JSON.stringify(sim.building.shape) === JSON.stringify(orcPlan(1).shape));
-    expect(sim.building.shape).toEqual(orcPlan(1).shape);
+    expect(sim.building.shape).toMatchObject(orcPlan(1).shape);
   });
 
   it('opens and closes at random (even in the middle of a move): nobody teleports and no gap is left at the end', () => {
@@ -642,7 +642,7 @@ describe('rooms without gaps', () => {
     expect(slots).toEqual([...plan.targets.values()].map((t) => t.slot).sort((a, b) => a - b));
     expect([...sim.rooms.values()].some((r) => r.ghost)).toBe(false);
     run(sim, clock, 20, () => JSON.stringify(sim.building.shape) === JSON.stringify(plan.shape));
-    expect(sim.building.shape).toEqual(plan.shape);
+    expect(sim.building.shape).toMatchObject(plan.shape);
     expect(maxStep).toBeLessThan(12);
   });
 

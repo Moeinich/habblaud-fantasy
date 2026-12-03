@@ -16,6 +16,20 @@ one (0.**3**.0).
   right up against the hub's wall.
 - **A lower world tree.** The elves' tree no longer rises into a tall trunk wall and crown behind their offices:
   just the ring of bark with its leaves round the zone.
+- **Rooms spread evenly over the camps.** A new project room goes to the camp (elves, orcs, undead, humans) with the
+  fewest rooms, instead of a camp picked from the project's name, so one camp no longer fills up while the others
+  stay empty. A project that comes back keeps its old camp when that doesn't unbalance them.
+- **Smoother on TVs and slow machines.** While the camera stands still, the ground, floors and walls are painted once
+  and reused instead of being drawn again every frame, at full resolution as before. The elves' world tree is drawn
+  from one ready-made picture, and the world skips work that hasn't changed between frames (room layout, people
+  counts, the person under the pointer). The top bar, the panels and the terminal no longer blur the world behind
+  them: they were nearly opaque already, and the blur had the graphics chip redo it every frame.
+- **Zone walls close at the road.** When a zone's outer row only has rooms on the hub's side of its road, the zone's
+  wall now closes just past that road instead of wrapping an empty band of plots beyond it; it grows out again once
+  a room arrives on the far side.
+- **Idle agents leave.** Any agent with nothing going on for 10 minutes (`HABBLAUD_STALE_MINUTES`) now leaves the
+  office, Codex agents and agents from other machines included, and walks back in as soon as it does something
+  again. One working on a long, quiet command gets 30 minutes, and one waiting for you stays.
 
 ## [1.1.1] - 2026-11-23
 

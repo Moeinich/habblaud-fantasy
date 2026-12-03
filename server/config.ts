@@ -44,7 +44,7 @@ export interface ServerConfig {
   messages: boolean;
   /** Records the office timeline for the timelapse (<dataDir>/timeline); HABBLAUD_TIMELINE=0 turns it off. */
   timeline: boolean;
-  /** Sessions quiet for this long leave the office (HABBLAUD_STALE_MINUTES, default 10; 0 = never). */
+  /** Agents with no activity for this long leave the office until they act again (HABBLAUD_STALE_MINUTES, default 10; 0 = never). */
   staleSessionMs: number;
   /** Accounts unused for this long are hidden (HABBLAUD_ACCOUNT_IDLE_HOURS, default 24; 0 = never). */
   accountIdleMs: number;

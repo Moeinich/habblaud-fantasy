@@ -230,9 +230,9 @@
 }
 
 .ui-panel {
+  /* (no backdrop blur: the panel is nearly opaque, and the world moving behind it would have the GPU blur it again
+     every frame) */
   background: var(--ui-grain), var(--ui-bg);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
-  backdrop-filter: blur(14px) saturate(1.25);
   /* Carved wooden frame with a gold rule (no images). */
   border: 2px solid var(--ui-gold-dark);
   border-radius: var(--radius);
@@ -700,8 +700,8 @@
   height: var(--top-h);
   padding: 0 10px 0 8px;
   background: var(--ui-grain), var(--ui-bg);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
-  backdrop-filter: blur(14px) saturate(1.25);
+  /* no backdrop blur (see .ui-panel); the bar stays the containing block of its fixed tooltips (.ui-usage-tip) */
+  contain: layout;
   /* Wooden beam with a gold frieze and an iron edge below. */
   border-bottom: 3px solid var(--ui-iron);
   box-shadow:
@@ -4075,7 +4075,7 @@
     scrollbar-width: none;
   }
 
-  /* Not tied to the row's scroll: the tooltip anchors to the bar (its backdrop-filter is the containing block). */
+  /* Not tied to the row's scroll: the tooltip anchors to the bar (its `contain: layout` is the containing block). */
   .ui-root.has-usage-row .ui-usage-tip {
     position: fixed;
     top: calc(var(--top-h) + 6px);
@@ -4650,9 +4650,8 @@
   flex-direction: column;
   overflow: hidden;
   border-radius: var(--radius);
+  /* (no backdrop blur: see .ui-panel) */
   background: rgba(var(--ui-shade-rgb), 0.96);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
-  backdrop-filter: blur(14px) saturate(1.25);
   border: 1px solid var(--ui-line-strong);
   box-shadow:
     0 0 0 1px rgba(0, 0, 0, 0.35),
@@ -9162,8 +9161,8 @@ html.is-replay #world {
   }
 }
 
-/* Lite mode (a TV browser or ?lite=1, see world/index.ts): a backdrop blur makes the GPU blur the world behind every
-   panel again on each frame. The panels are nearly opaque anyway: drop the blur and make them solid. */
+/* Lite mode (?lite=1, see world/index.ts): solid panels, and no backdrop blur behind dialogs either (the panels, top
+   bar and terminal have none anywhere). */
 .is-lite .ui-root {
   --ui-bg: var(--ui-bg-solid);
 }

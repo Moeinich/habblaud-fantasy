@@ -110,12 +110,22 @@ export function poseFrameDuration(pose: Pose): number {
   return POSE_DURATION[pose] ?? 500;
 }
 
+/**
+ * The last frame asked for each appearance (each person has their own): most frames ask for the same one again, which
+ * then needs no key string and no cache lookup.
+ */
+const lastFrame = new WeakMap<Appearance, { dir: string; pose: string; frame: number; held: unknown; seated: boolean; costume: unknown; race: unknown; sprite: Sprite }>();
+
 export function characterSprite(req: CharacterFrameRequest): Sprite {
   const n = poseFrameCount(req.pose);
   const frame = ((Math.floor(req.frame) % n) + n) % n;
   const seated = isSeated(req.pose, req.seated);
+  const last = lastFrame.get(req.appearance);
+  if (last && last.dir === req.dir && last.pose === req.pose && last.frame === frame && last.held === req.held && last.seated === seated && last.costume === req.costume && last.race === req.race) return last.sprite;
   const key = `${keyOf(req.appearance)}|${req.dir}|${req.pose}|${frame}|${req.held ?? 'none'}|${seated ? 1 : 0}|${req.costume ?? 'none'}|${req.race ?? 'human'}`;
-  return charCache.get(key, () => toSprite(renderCharacter({ ...req, frame, seated })));
+  const sprite = charCache.get(key, () => toSprite(renderCharacter({ ...req, frame, seated })));
+  lastFrame.set(req.appearance, { dir: req.dir, pose: req.pose, frame, held: req.held, seated, costume: req.costume, race: req.race, sprite });
+  return sprite;
 }
 
 export function avatarCanvas(seed: number, opts: { look?: 'f' | 'm'; sub?: boolean; scale?: number; parts?: AppearanceParts; race?: Race } = {}): HTMLCanvasElement {

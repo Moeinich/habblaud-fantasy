@@ -141,16 +141,9 @@ function paintRoadRuts(ctx: CanvasRenderingContext2D, x0: number, width: number,
   }
 }
 
-/** Agents are drawn as the race of their room (shared/race.ts); memoized since it is asked every frame. */
-const raceMemo = new Map<string, Race>();
+/** Agents are drawn as the race of their room (shared/race.ts: the seed the server gave the room). */
 function roomRace(roomId: string): Race {
-  let r = raceMemo.get(roomId);
-  if (!r) {
-    if (raceMemo.size > 512) raceMemo.clear();
-    r = raceOfRoom(roomId);
-    raceMemo.set(roomId, r);
-  }
-  return r;
+  return raceOfRoom(roomId);
 }
 
 /** Grid cell (px) of the baked-prop lookup. */
@@ -167,7 +160,8 @@ interface BakedProp {
 }
 
 export class Renderer {
-  readonly ctx: CanvasRenderingContext2D;
+  /** The world canvas' context (pointed at the ground cache for a moment while it is painted: paintGround). */
+  ctx: CanvasRenderingContext2D;
   readonly areas = new Map<string, AreaVis>();
   readonly heads = new Map<string, HeadInfo>();
   exterior: ExteriorLayout;
@@ -233,6 +227,10 @@ export class Renderer {
     const themeChanged = theme !== this.theme;
     this.theme = theme;
     const assetsChanged = this.builtAssetsVersion !== this.assetsVersion || themeChanged;
+    // nothing moved since the last frame: the spreads and visuals still hold (this is most frames, and working the
+    // spreads out again is O(rooms²))
+    const roomsSame = this.roomsUnchanged();
+    if (roomsSame && !assetsChanged && this.layoutVersion === sim.layoutVersion && this.baseKey === sim.building.key) return;
     if (this.baseKey !== sim.building.key || assetsChanged) this.buildBase();
     if (this.layoutVersion !== sim.layoutVersion || assetsChanged) {
       this.layoutVersion = sim.layoutVersion;
@@ -263,6 +261,33 @@ export class Renderer {
     }
     for (const [id, vis] of this.areas) if (vis.room && !vis.room.present) this.areas.delete(id);
     this.builtAssetsVersion = this.assetsVersion;
+    this.areasVersion++;
+  }
+
+  /** Per room, what sync() last saw: the room, standing or not, its layout and version (flat: 4 entries a room). */
+  private seenRooms: unknown[] = [];
+
+  /** Whether the rooms are the same objects, standing the same way, with the same layout and version as last time. */
+  private roomsUnchanged(): boolean {
+    const seen = this.seenRooms;
+    let i = 0;
+    let same = true;
+    for (const room of this.sim.rooms.values()) {
+      const state = room.present ? (room.ghost ? 2 : 1) : 0;
+      if (seen[i] !== room || seen[i + 1] !== state || seen[i + 2] !== room.layout || seen[i + 3] !== room.version) {
+        same = false;
+        seen[i] = room;
+        seen[i + 1] = state;
+        seen[i + 2] = room.layout;
+        seen[i + 3] = room.version;
+      }
+      i += 4;
+    }
+    if (seen.length !== i) {
+      same = false;
+      seen.length = i;
+    }
+    return same;
   }
 
   /** Base layer: outdoor area, slot courtyards and corridor closures. */
@@ -463,38 +488,20 @@ export class Renderer {
     this.updateCars(now, dt);
     const W = this.canvas.width;
     const H = this.canvas.height;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = this.clearColor;
-    ctx.fillRect(0, 0, W, H);
     const { scale, ox, oy } = camera.transform();
-    ctx.setTransform(scale, 0, 0, scale, ox, oy);
     const vx0 = -ox / scale;
     const vy0 = -oy / scale;
     const vx1 = vx0 + W / scale;
     const vy1 = vy0 + H / scale;
-    if (this.grass && this.base) {
-      const bx1 = this.baseX + this.base.width;
-      const by1 = this.baseY + this.base.height;
-      if (vx0 < this.baseX || vy0 < this.baseY || vx1 > bx1 || vy1 > by1) {
-        // pattern anchored at the world origin (a multiple of the tile), aligned with the base layer
-        ctx.fillStyle = this.grass;
-        ctx.save();
-        ctx.translate(this.baseX, this.baseY);
-        ctx.fillRect(vx0 - this.baseX - 1, vy0 - this.baseY - 1, vx1 - vx0 + 2, vy1 - vy0 + 2);
-        ctx.restore();
-      }
-    }
     const visible = (x: number, y: number, w: number, h: number) => x < vx1 && x + w > vx0 && y < vy1 && y + h > vy0;
-
-    // ---- base layer (visible part only)
-    if (this.base) {
-      const sx = Math.max(0, Math.floor(vx0 - this.baseX) - 1);
-      const sy = Math.max(0, Math.floor(vy0 - this.baseY) - 1);
-      const sw = Math.min(this.base.width - sx, Math.ceil(vx1 - vx0) + 3);
-      const sh = Math.min(this.base.height - sy, Math.ceil(vy1 - vy0) + 3);
-      if (sw > 0 && sh > 0) ctx.drawImage(this.base, sx, sy, sw, sh, this.baseX + sx, this.baseY + sy, sw, sh);
-    }
+    // the ground (grass, base layer, floors and wall faces) comes from its cache while the camera and the building
+    // stand still; otherwise it is painted straight onto the canvas
+    const cached = this.groundCache(W, H, scale, ox, oy, now, visible);
+    if (cached) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(cached, 0, 0);
+      ctx.setTransform(scale, 0, 0, scale, ox, oy);
+    } else this.paintGround(W, H, scale, ox, oy, visible);
     // day/night cycle time (preference or forced time; the wall clock follows the forced one)
     if (this.hourOverride !== null) {
       const min = Math.round(this.hourOverride * 60);
@@ -512,18 +519,20 @@ export class Renderer {
       this.drawWindow(w, hour, t, 1);
     }
 
-    // ---- areas: floor, walls and wall items
-    for (const vis of this.areas.values()) {
-      const p = vis.fpx;
-      if (!visible(p.x, p.y, p.w, p.h)) continue;
-      const anim = vis.room ? buildAnim(vis.room.phase, vis.room.progress(now)) : NO_ANIM;
-      this.drawFloor(vis, anim);
+    // ---- areas: floor, walls and wall items (floors and wall faces are in the ground cache, when there is one)
+    if (!cached) {
+      for (const vis of this.areas.values()) {
+        const p = vis.fpx;
+        if (!visible(p.x, p.y, p.w, p.h)) continue;
+        const anim = vis.room ? buildAnim(vis.room.phase, vis.room.progress(now)) : NO_ANIM;
+        this.drawFloor(vis, anim);
+      }
     }
     for (const vis of this.areas.values()) {
       const p = vis.px;
       if (!visible(p.x, p.y - WALL_MARGIN, p.w, p.h + WALL_MARGIN)) continue;
       const anim = vis.room ? buildAnim(vis.room.phase, vis.room.progress(now)) : NO_ANIM;
-      this.drawWalls(vis, anim, now, hour);
+      this.drawWalls(vis, anim, now, hour, !!cached);
     }
     const view = { x0: vx0, y0: vy0, x1: vx1, y1: vy1 };
     // CI alarm: red tint on the floor (under furniture and characters)
@@ -654,7 +663,7 @@ export class Renderer {
     // the rounded walls round the halls, and the elf wing's world tree (neither covers a floor; the tree's vines
     // over the offices are see-through)
     for (const sp of this.rings) if (visible(sp.x, sp.y, sp.canvas.width, sp.canvas.height)) this.ctx.drawImage(sp.canvas, sp.x, sp.y);
-    this.drawElfTree(visible);
+    this.drawElfTree(visible, { x0: vx0, y0: vy0, x1: vx1, y1: vy1 });
 
     // ---- light: night, unlit rooms, glows
     this.night = this.lighting.night;
@@ -687,6 +696,92 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
+  /** Clear colour, grass round the base layer and the base layer's visible part, at the camera's transform. */
+  private paintGround(W: number, H: number, scale: number, ox: number, oy: number, visible: (x: number, y: number, w: number, h: number) => boolean): void {
+    const { ctx } = this;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = this.clearColor;
+    ctx.fillRect(0, 0, W, H);
+    ctx.setTransform(scale, 0, 0, scale, ox, oy);
+    const vx0 = -ox / scale;
+    const vy0 = -oy / scale;
+    const vx1 = vx0 + W / scale;
+    const vy1 = vy0 + H / scale;
+    if (this.grass && this.base) {
+      const bx1 = this.baseX + this.base.width;
+      const by1 = this.baseY + this.base.height;
+      if (vx0 < this.baseX || vy0 < this.baseY || vx1 > bx1 || vy1 > by1) {
+        // pattern anchored at the world origin (a multiple of the tile), aligned with the base layer
+        ctx.fillStyle = this.grass;
+        ctx.save();
+        ctx.translate(this.baseX, this.baseY);
+        ctx.fillRect(vx0 - this.baseX - 1, vy0 - this.baseY - 1, vx1 - vx0 + 2, vy1 - vy0 + 2);
+        ctx.restore();
+      }
+    }
+    // ---- base layer (visible part only)
+    if (this.base && visible(this.baseX, this.baseY, this.base.width, this.base.height)) {
+      const sx = Math.max(0, Math.floor(vx0 - this.baseX) - 1);
+      const sy = Math.max(0, Math.floor(vy0 - this.baseY) - 1);
+      const sw = Math.min(this.base.width - sx, Math.ceil(vx1 - vx0) + 3);
+      const sh = Math.min(this.base.height - sy, Math.ceil(vy1 - vy0) + 3);
+      if (sw > 0 && sh > 0) ctx.drawImage(this.base, sx, sy, sw, sh, this.baseX + sx, this.baseY + sy, sw, sh);
+    }
+  }
+
+  /** Bumped whenever sync() changes the areas or the base layer (the ground cache is then out of date). */
+  private areasVersion = 0;
+  /** Screen-sized canvas holding the ground: clear colour, grass, base layer, every floor and every wall face. */
+  private ground: HTMLCanvasElement | null = null;
+  private groundKey = '';
+  /** The key of the last frame and for how many frames in a row it held. */
+  private groundSeen = '';
+  private groundSteady = 0;
+
+  /**
+   * The ground cache for this frame, or null to paint the ground directly. On a still camera with every room built,
+   * the ground (the biggest part of every frame: several screens' worth of pixels) is painted once and then copied
+   * in one go; it is painted again when the camera, the canvas size or the building changes. A moving camera paints
+   * directly (a cache would be thrown away every frame), as does a room being built or taken down (its floor and
+   * walls are animated).
+   */
+  private groundCache(W: number, H: number, scale: number, ox: number, oy: number, now: number, visible: (x: number, y: number, w: number, h: number) => boolean): HTMLCanvasElement | null {
+    const key = `${W}x${H}|${scale}|${ox}|${oy}|${this.areasVersion}|${this.clearColor}`;
+    if (key === this.groundSeen) this.groundSteady++;
+    else {
+      this.groundSeen = key;
+      this.groundSteady = 0;
+    }
+    if (this.groundSteady < 2) return null;
+    for (const vis of this.areas.values()) if (vis.room && buildAnim(vis.room.phase, vis.room.progress(now)) !== NO_ANIM) return null;
+    if (this.groundKey === key && this.ground) return this.ground;
+    const c = this.ground ?? (this.ground = this.canvas.ownerDocument.createElement('canvas'));
+    if (c.width !== W || c.height !== H) {
+      c.width = W;
+      c.height = H;
+    }
+    const gctx = c.getContext('2d', { alpha: false });
+    if (!gctx) return null;
+    const main = this.ctx;
+    this.ctx = gctx;
+    try {
+      this.paintGround(W, H, scale, ox, oy, visible);
+      for (const vis of this.areas.values()) {
+        const f = vis.fpx;
+        if (visible(f.x, f.y, f.w, f.h)) this.drawFloor(vis, NO_ANIM);
+      }
+      for (const vis of this.areas.values()) {
+        const p = vis.px;
+        if (visible(p.x, p.y - WALL_MARGIN, p.w, p.h + WALL_MARGIN)) gctx.drawImage(vis.walls, p.x, p.y - WALL_MARGIN);
+      }
+    } finally {
+      this.ctx = main;
+    }
+    this.groundKey = key;
+    return c;
+  }
+
   private headOf(ch: Character): HeadInfo {
     let h = this.heads.get(ch.id);
     if (!h) this.heads.set(ch.id, (h = { x: 0, y: 0, feetY: 0, visible: false, bx: 0, by: 0, bw: 0, bh: 0, depth: 0 }));
@@ -702,33 +797,54 @@ export class Renderer {
    * The world tree of the elf wing (render/elf-tree.ts): the elf offices live inside its hollow foot. Bark walls,
    * trunk and crown are solid (none of them covers a floor); the veil of vines over the offices is see-through.
    */
-  private drawElfTree(visible: (x: number, y: number, w: number, h: number) => boolean): void {
+  private drawElfTree(visible: (x: number, y: number, w: number, h: number) => boolean, view: { x0: number; y0: number; x1: number; y1: number }): void {
+    const b = this.elfTreeBake();
+    if (!b || !visible(b.x, b.y, b.canvas.width, b.canvas.height)) return;
+    // only the part on screen (zoomed in, most of the tree is off it)
+    const sx = Math.max(0, Math.floor(view.x0 - b.x) - 1);
+    const sy = Math.max(0, Math.floor(view.y0 - b.y) - 1);
+    const sw = Math.min(b.canvas.width - sx, Math.ceil(view.x1 - view.x0) + 3);
+    const sh = Math.min(b.canvas.height - sy, Math.ceil(view.y1 - view.y0) + 3);
+    if (sw > 0 && sh > 0) this.ctx.drawImage(b.canvas, sx, sy, sw, sh, b.x + sx, b.y + sy, sw, sh);
+  }
+
+  /** The tree as drawn (solid, plus the veil at 30% inside its clips), baked once per building; null: no tree. */
+  private elfTreeCache: { version: number; bake: { canvas: HTMLCanvasElement; x: number; y: number } | null } | null = null;
+
+  private elfTreeBake(): { canvas: HTMLCanvasElement; x: number; y: number } | null {
+    if (this.elfTreeCache?.version === this.areasVersion) return this.elfTreeCache.bake;
+    let bake: { canvas: HTMLCanvasElement; x: number; y: number } | null = null;
     const ring = this.ringsAll().find((r) => r.race === 'elf');
-    if (!ring) return;
     let elves = false;
     for (const r of this.sim.rooms.values()) if (r.present && !r.ghost && raceOfSeed(r.seed) === 'elf') elves = true;
-    if (!elves) return;
-    const { ctx } = this;
-    const shape = this.sim.building.shape;
-    // the elves' offices: the parts of the zone's outline that lie on a row (the top row, and row 1's north side)
-    const rows: TileRect[] = [];
-    for (const r of ring.rects)
-      for (const strip of ['north', 'main'] as const) {
-        if (!hasStrip(shape, strip)) continue;
-        const y0 = Math.max(r.y, stripY(strip));
-        const y1 = Math.min(r.y + r.h, stripY(strip) + BUILDING_H);
-        if (y1 > y0) rows.push({ x: r.x, y: y0, w: r.w, h: y1 - y0 });
+    if (ring && elves) {
+      const shape = this.sim.building.shape;
+      // the elves' offices: the parts of the zone's outline that lie on a row (the top row, and row 1's north side)
+      const rows: TileRect[] = [];
+      for (const r of ring.rects)
+        for (const strip of ['north', 'main'] as const) {
+          if (!hasStrip(shape, strip)) continue;
+          const y0 = Math.max(r.y, stripY(strip));
+          const y1 = Math.min(r.y + r.h, stripY(strip) + BUILDING_H);
+          if (y1 > y0) rows.push({ x: r.x, y: y0, w: r.w, h: y1 - y0 });
+        }
+      const tree = worldTree(ring.rects, rows, ring.gaps);
+      const canvas = this.canvas.ownerDocument.createElement('canvas');
+      canvas.width = tree.solid.width;
+      canvas.height = tree.solid.height;
+      const c = canvas.getContext('2d');
+      if (c) {
+        c.drawImage(tree.solid, 0, 0);
+        c.globalAlpha = 0.3;
+        c.beginPath();
+        for (const r of tree.clips) c.rect(r.x - tree.x, r.y - tree.y, r.w, r.h);
+        c.clip();
+        c.drawImage(tree.veil, 0, 0);
+        bake = { canvas, x: tree.x, y: tree.y };
       }
-    const tree = worldTree(ring.rects, rows, ring.gaps);
-    if (!visible(tree.x, tree.y, tree.solid.width, tree.solid.height)) return;
-    ctx.drawImage(tree.solid, tree.x, tree.y);
-    ctx.save();
-    ctx.globalAlpha = 0.3;
-    ctx.beginPath();
-    for (const c of tree.clips) ctx.rect(c.x, c.y, c.w, c.h);
-    ctx.clip();
-    ctx.drawImage(tree.veil, tree.x, tree.y);
-    ctx.restore();
+    }
+    this.elfTreeCache = { version: this.areasVersion, bake };
+    return bake;
   }
 
   roomInSlot(slot: number): RoomState | undefined {
@@ -801,13 +917,14 @@ export class Renderer {
   private ringList: HallRing[] = [];
   private ringSpread: HallRing[] = [];
 
-  private drawWalls(vis: AreaVis, anim: BuildAnim, now: number, hour: number): void {
+  /** `faceDone`: the wall face is already on the canvas (ground cache): only what's hung on it is drawn. */
+  private drawWalls(vis: AreaVis, anim: BuildAnim, now: number, hour: number, faceDone = false): void {
     const { ctx } = this;
     const p = vis.px;
     if (anim.walls <= 0) return;
     const rise = Math.round((1 - anim.walls) * 10);
     if (anim.walls < 1) ctx.globalAlpha = anim.walls;
-    ctx.drawImage(vis.walls, p.x, p.y - WALL_MARGIN + rise);
+    if (!faceDone) ctx.drawImage(vis.walls, p.x, p.y - WALL_MARGIN + rise);
     // dynamic wall items
     for (const w of vis.wallItems) this.drawWallItem(vis, w, now, hour, rise);
     ctx.globalAlpha = 1;

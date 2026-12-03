@@ -114,6 +114,7 @@ const office = new Office({
   messages: config.messages ? () => late.messages?.reachable() ?? new Set() : undefined,
   ptys: () => (late.ptys ? { status: late.ptys.status(), list: late.ptys.list() } : { status: { enabled: false, reason: late.ptyOff ?? tr('off') }, list: [] }),
   updates: () => updates.status(),
+  idleLeaveMs: config.staleSessionMs,
 });
 // Agent sources, one per tool (sources/source.ts): Claude Code's and, after it, Codex's (when there are Codex
 // folders; HABBLAUD_CODEX=0 turns it off), with its history in the HistorySet below and its accounts registered by

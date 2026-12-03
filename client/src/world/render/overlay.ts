@@ -169,9 +169,12 @@ export function headIconLift(ch: Pick<Character, 'mode' | 'icon'>): number {
 }
 
 /** Wait-bubble text: just the reason (the yellow and the ✋ already say "needs you"). */
+let needsYou: { label: string; re: RegExp } | null = null;
 export function waitBubbleText(waitingFor: string | undefined): string {
-  const prefix = tr('Needs you').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const why = (waitingFor ?? '').trim().replace(new RegExp(`^${prefix}:?\\s*`, 'i'), '');
+  // (asked for every waiting agent every frame: the pattern is built once per language)
+  const label = tr('Needs you');
+  if (needsYou?.label !== label) needsYou = { label, re: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:?\\s*`, 'i') };
+  const why = (waitingFor ?? '').trim().replace(needsYou.re, '');
   return why ? why.charAt(0).toUpperCase() + why.slice(1) : tr('Answer in terminal');
 }
 
@@ -285,6 +288,7 @@ export class Overlay {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.textBaseline = 'middle';
     this.placed.length = 0;
+    this.counts = null;
     const t = camera.transform();
     this.k = t.scale / dpr;
     this.ox = t.ox / dpr;
@@ -483,10 +487,15 @@ export class Overlay {
     }
   }
 
+  /** People per room for this frame's pills (counted once a frame, not once a room). */
+  private counts: Map<string, number> | null = null;
+
   private countIn(roomId: string): number {
-    let n = 0;
-    for (const c of this.sim.chars.values()) if (c.roomId === roomId && !c.leaving) n++;
-    return n;
+    if (!this.counts) {
+      this.counts = new Map();
+      for (const c of this.sim.chars.values()) if (!c.leaving && c.roomId) this.counts.set(c.roomId, (this.counts.get(c.roomId) ?? 0) + 1);
+    }
+    return this.counts.get(roomId) ?? 0;
   }
 
   private drawSignText(text: string, x: number, y: number, w: number, h: number, dark: boolean, accounts: string[]): void {

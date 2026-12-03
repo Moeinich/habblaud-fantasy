@@ -63,8 +63,8 @@ export function fpsFromUrl(search: string): number {
 }
 
 /**
- * Lite mode: 30 fps at most and no backdrop blur behind the panels. Off unless asked for with `?lite=1` (it is no
- * longer switched on by itself for TV browsers).
+ * Lite mode: 30 fps at most, solid panels and no backdrop blur behind dialogs. Off unless asked for with `?lite=1`
+ * (it is no longer switched on by itself for TV browsers).
  */
 export function liteMode(search: string): boolean {
   const v = new URLSearchParams(search).get('lite');
@@ -80,7 +80,7 @@ const LITE = liteMode(globalThis.location?.search ?? '');
 const pixelRatio = () => canvasPixelRatio(window.devicePixelRatio);
 
 export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: CreateWorldOptions = {}): WorldApi & { debug: WorldDebug; visit: VisitWorld } {
-  // lite mode also lightens the page around the world (styles.css `.is-lite`: no backdrop blur)
+  // lite mode also lightens the page around the world (styles.css `.is-lite`: solid panels, no blur behind dialogs)
   if (LITE) globalThis.document?.documentElement.classList.add('is-lite');
   let options: WorldOptions = { ...DEFAULT_WORLD_OPTIONS };
   const visitMode = !!o.visit;
@@ -102,6 +102,8 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
   let selection: Selection = null;
   let hover: string | null = null;
   let mouse: { x: number; y: number } | null = null;
+  let mouseMoved = false;
+  let pickedAt = 0;
   let raf = 0;
   let lastTs = 0;
   let hiddenAt = 0;
@@ -267,6 +269,7 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
     },
     hover: (sx, sy, inside) => {
       mouse = inside ? { x: sx, y: sy } : null;
+      mouseMoved = true;
       if (!inside) setHover(null);
     },
     interact: () => {
@@ -358,7 +361,10 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
       renderer.pruneHeads();
       // In the timelapse the world is muted: sped-up keyboards and elevators would only make noise.
       if (soundCbs.size && !playback) cues.update(now, (c) => soundCbs.forEach((cb) => cb(c)));
-      if (mouse) {
+      // hover: right away when the pointer moves, otherwise a few times a second (people walk under a still pointer)
+      if (mouse && (mouseMoved || ts - pickedAt > 150)) {
+        mouseMoved = false;
+        pickedAt = ts;
         const hit = pick(mouse.x, mouse.y);
         setHover(hit?.type === 'agent' ? hit.id : null);
       }

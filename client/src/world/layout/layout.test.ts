@@ -66,11 +66,28 @@ describe('slot mapping', () => {
   });
 
   it('shape: how far each arm reaches; the outer rows only stand once their half has a room', () => {
-    expect(shapeOf([])).toEqual(emptyShape());
+    expect(shapeOf([])).toMatchObject(emptyShape());
     const s = shapeOf([cellSlot(armCol('ne', 2), 'north', 'north'), cellSlot(armCol('mw', 0), 'north', 'main')]);
-    expect(s).toEqual({ ...emptyShape(), ne: 3, mw: 1 });
+    // (the orcs' room stands on the far side of the top row's corridor, away from the hub)
+    expect(s).toEqual({ ...emptyShape(), ne: 3, mw: 1, far: { elf: false, orc: true, undead: false, human: false } });
     expect(hasNorth(s)).toBe(true);
     expect(hasBottom(s)).toBe(false);
+  });
+
+  it('an outer row with nothing beyond its corridor ends there: the zone (and its ring) closes at the road', () => {
+    // the undead: a room under row 1's south side and one on the near (north) side of the bottom row
+    const near = shapeOf([cellSlot(armCol('sw', 0), 'south', 'main'), cellSlot(armCol('bw', 0), 'north', 'south')]);
+    const nearOuter = zoneParts(near, 'undead').outer!;
+    expect(nearOuter.y).toBe(stripY('south'));
+    expect(nearOuter.y + nearOuter.h).toBe(stripY('south') + ROOM_H + CORRIDOR_H);
+    for (const r of zoneRects(near, 'undead')) expect(r.y + r.h).toBeLessThanOrEqual(stripY('south') + ROOM_H + CORRIDOR_H);
+    // a room beyond the corridor: the whole row again
+    const both = shapeOf([cellSlot(armCol('sw', 0), 'south', 'main'), cellSlot(armCol('bw', 0), 'south', 'south')]);
+    expect(zoneParts(both, 'undead').outer!.h).toBe(BUILDING_H);
+    // the top rows mirror it: no room on the north side of the top row = the zone starts at its corridor
+    const top = zoneParts(shapeOf([cellSlot(armCol('ne', 0), 'south', 'north')]), 'orc').outer!;
+    expect(top.y).toBe(stripY('north') + ROOM_H);
+    expect(top.h).toBe(ROOM_H + CORRIDOR_H);
   });
 
   it('a zone is an L only where it has rooms: its outer row, its side of row 1 and the corner joining them', () => {

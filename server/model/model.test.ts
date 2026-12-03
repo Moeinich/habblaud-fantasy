@@ -5,7 +5,7 @@ import type { Activity } from '../../shared/types';
 import { nameKey } from '../../shared/appearance';
 import { hash32 } from '../../shared/hash';
 import { FANTASY_NAME_POOLS, isFantasyName } from '../../shared/fantasy-names';
-import { raceOfRoom } from '../../shared/race';
+import { raceOfSeed } from '../../shared/race';
 import { setQuiet } from '../log';
 import { tempDir } from '../test/fixtures';
 import { NameStore } from './names';
@@ -274,9 +274,10 @@ describe('NameStore: each room\'s character', () => {
   });
 });
 
-function makeOffice(names = new NameStore(null)) {
+function makeOffice(names = new NameStore(null), idleLeaveMs?: number) {
   let clock = 1_000_000;
   const office = new Office({
+    idleLeaveMs,
     names,
     version: 't',
     startedAt: clock,
@@ -962,8 +963,74 @@ describe('Office: one room per project folder name', () => {
     for (const [i, folder] of ['api', 'web', 'shop', 'docs', 'infra', 'mobile'].entries()) {
       office.addMain(main(`acc:${i}`, `s${i}`, `/p/${folder}`, now()));
       const a = office.get(`acc:${i}`)!;
-      expect(FANTASY_NAME_POOLS[raceOfRoom(a.roomId)].some((p) => p.name === a.name && p.look === a.look), a.name).toBe(true);
+      const room = office.commit().snapshot.rooms.find((r) => r.id === a.roomId)!;
+      expect(FANTASY_NAME_POOLS[raceOfSeed(room.seed)].some((p) => p.name === a.name && p.look === a.look), a.name).toBe(true);
     }
     expect(office.list().every((a) => isFantasyName(a.name))).toBe(true);
+  });
+});
+
+describe('Office camps', () => {
+  it('spreads new rooms evenly over the four camps', () => {
+    const { office, now } = makeOffice();
+    for (let i = 0; i < 8; i++) office.addMain({ id: `acc:${i}`, account: 'acc', sessionId: `s${i}`, cwd: `/p/project-${i}`, role: 'x', startedAt: now(), status: 'working' });
+    const snap = office.commit().snapshot;
+    const counts = new Map<string, number>();
+    for (const r of snap.rooms) counts.set(raceOfSeed(r.seed), (counts.get(raceOfSeed(r.seed)) ?? 0) + 1);
+    expect([...counts.values()]).toEqual([2, 2, 2, 2]);
+  });
+});
+
+describe('Office idle agents', () => {
+  const MIN = 60_000;
+  const ids = (o: Office) => o.commit().snapshot.agents.map((a) => a.id);
+  const rooms = (o: Office) => o.commit().snapshot.rooms.map((r) => r.id);
+
+  it('an agent idle for 10 minutes leaves with its room, and comes back on new activity', () => {
+    const { office, advance, now } = makeOffice(undefined, 10 * MIN);
+    office.addMain({ id: 'acc:1', account: 'acc', sessionId: 's1', cwd: '/p/a', role: 'x', startedAt: now(), status: 'idle' });
+    office.tick();
+    expect(ids(office)).toEqual(['acc:1']);
+    advance(9 * MIN);
+    office.tick();
+    expect(ids(office)).toEqual(['acc:1']);
+    advance(2 * MIN);
+    office.tick();
+    expect(ids(office)).toEqual([]);
+    expect(rooms(office)).toEqual([]);
+    // its session is still open
+    expect(office.commit().snapshot.accounts[0].sessions).toBe(1);
+    office.addActivity('acc:1', act('a1', now()), true);
+    office.tick();
+    expect(ids(office)).toEqual(['acc:1']);
+    expect(rooms(office)).toEqual(['a']);
+  });
+
+  it('working on something quiet gets 30 minutes; waiting for you never leaves; 0 = never', () => {
+    const { office, advance, now } = makeOffice(undefined, 10 * MIN);
+    office.addMain({ id: 'acc:1', account: 'acc', sessionId: 's1', cwd: '/p/a', role: 'x', startedAt: now(), status: 'working' });
+    office.addMain({ id: 'acc:2', account: 'acc', sessionId: 's2', cwd: '/p/b', role: 'x', startedAt: now(), status: 'idle' });
+    office.setStatus('acc:2', 'waiting', 'approve');
+    advance(20 * MIN);
+    office.tick();
+    expect(ids(office).sort()).toEqual(['acc:1', 'acc:2']);
+    advance(11 * MIN);
+    office.tick();
+    expect(ids(office)).toEqual(['acc:2']);
+
+    const never = makeOffice();
+    never.office.addMain({ id: 'acc:1', account: 'acc', sessionId: 's1', cwd: '/p/a', role: 'x', startedAt: never.now(), status: 'idle' });
+    never.advance(600 * MIN);
+    never.office.tick();
+    expect(ids(never.office)).toEqual(['acc:1']);
+  });
+
+  it('subagents leave with their main agent', () => {
+    const { office, advance, now } = makeOffice(undefined, 10 * MIN);
+    office.addMain({ id: 'acc:1', account: 'acc', sessionId: 's1', cwd: '/p/a', role: 'x', startedAt: now(), status: 'idle' });
+    office.addSub({ id: 'acc:1/sub', parentId: 'acc:1', role: 'helper', sessionId: 's1', startedAt: now(), background: false });
+    advance(11 * MIN);
+    office.tick();
+    expect(ids(office)).toEqual([]);
   });
 });
